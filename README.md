@@ -1,223 +1,198 @@
 # Cloud File Storage
 
-A cloud-based file storage backend built with **FastAPI, PostgreSQL, and AWS services**. The application uses Amazon Cognito for authentication and Amazon S3 presigned URLs for direct client-to-cloud uploads. PostgreSQL stores application users, file metadata, upload state, and file-version metadata.
-
-The project is designed with a modular backend structure and includes upload idempotency, S3 object versioning support, and structured audit-event publishing through Amazon SNS.
+A cloud-based file storage backend built with **FastAPI, PostgreSQL, and AWS serverless services**. It provides authenticated file-upload initiation, direct uploads to Amazon S3 through presigned URLs, file metadata and version tracking in PostgreSQL, and an event-driven processing and reporting workflow using AWS messaging and compute services.
 
 ## Features
 
-- **Authentication with Amazon Cognito** — login, Cognito challenge handling, and access-token verification using JWKS.
-- **Direct-to-S3 uploads** — generate presigned PUT URLs so clients transfer file contents directly to S3.
-- **User-scoped object keys** — organize objects under user-specific prefixes and file categories.
-- **Idempotent upload initiation** — use an idempotency key to safely handle repeated upload-initiation requests.
-- **File lifecycle tracking** — represent upload and processing states in PostgreSQL.
-- **S3 versioning support** — store metadata for logical files and their S3 object versions.
-- **Audit event publishing** — publish structured audit events to an Amazon SNS topic.
-- **Async database access** — use SQLAlchemy's asynchronous engine and sessions with PostgreSQL.
-- **Database migrations** — manage schema changes with Alembic.
-- **API documentation** — interactive OpenAPI documentation provided by FastAPI.
+- Amazon Cognito authentication and JWT access-token verification.
+- FastAPI backend with asynchronous SQLAlchemy and PostgreSQL.
+- Direct-to-S3 uploads using presigned PUT URLs.
+- User-scoped object keys and file categories.
+- Idempotent upload initiation using an `Idempotency-Key`.
+- S3 object version tracking and ETag metadata.
+- S3 Object Created events routed through EventBridge and SQS to Lambda.
+- Lambda-based metadata processing, database updates, and audit-event publishing.
+- Scheduled storage-report generation to CSV in S3.
+- SNS/SQS-based report and audit message routing, with Lambda processing and SES email delivery integration.
+- Alembic database migrations and FastAPI OpenAPI documentation.
 
 ## Technology Stack
 
 | Area | Technology |
 |---|---|
-| Language | Python |
-| API framework | FastAPI |
-| ASGI server | Uvicorn |
-| Authentication | Amazon Cognito |
-| Token verification | PyJWT, JWKS, RS256 |
+| Backend | Python, FastAPI, Uvicorn |
+| Authentication | Amazon Cognito, PyJWT, JWKS, RS256 |
 | Object storage | Amazon S3 |
-| Event publishing | Amazon SNS |
+| Event routing | Amazon EventBridge |
+| Messaging | Amazon SQS, Amazon SNS |
+| Serverless compute | AWS Lambda |
+| Scheduling | Amazon EventBridge Scheduler |
+| Email | Amazon SES |
+| Database | PostgreSQL, SQLAlchemy Async, asyncpg |
+| Migrations and validation | Alembic, Pydantic |
 | AWS SDK | Boto3 |
-| Database | PostgreSQL |
-| ORM | SQLAlchemy Async |
-| Database driver | asyncpg |
-| Migrations | Alembic |
-| Validation and settings | Pydantic, Pydantic Settings |
-| Testing tools | Pytest, HTTPX |
 
 ## Architecture
 
-### Current application architecture
+### Figure 1. Cloud file storage system architecture
 
-The diagram below represents the main integrations present in the application code.
+The architecture connects the upload path with asynchronous metadata processing, audit handling, and scheduled report delivery.
 
-```mermaid
-flowchart LR
-    Client[Client Application]
-    API[FastAPI Backend]
-    Cognito[Amazon Cognito]
-    DB[(PostgreSQL)]
-    S3[Amazon S3]
-    SNS[Amazon SNS]
+![Figure 1. Cloud File Storage architecture](docs/images/fig-01-architecture.png)
 
-    Client -->|Login / API requests| API
-    API <-->|Authenticate and verify identity| Cognito
-    API <-->|User and file metadata| DB
-    API -->|Generate presigned upload URL| S3
-    Client -->|Upload file directly using presigned URL| S3
-    API -->|Publish structured audit event| SNS
-```
+**Upload and metadata-processing flow**
 
-### Presigned upload workflow
+1. The user requests an upload URL from the FastAPI backend.
+2. The backend authenticates the user, creates the upload record, and returns an S3 presigned URL.
+3. The client uploads the object directly to the S3 upload bucket.
+4. S3 Object Created events are routed by Amazon EventBridge to an SQS queue.
+5. A Lambda function consumes the queue message, reads object metadata, updates the PostgreSQL file and file-version records, and publishes an audit event to SNS.
+6. Audit messages are routed to an audit queue and processed asynchronously for persistence in PostgreSQL.
 
-The API authorizes the upload request and creates the file metadata record. The client then uploads the file directly to S3 using the returned presigned URL.
+**Scheduled report flow**
 
-```mermaid
-sequenceDiagram
-    participant Client
-    participant API as FastAPI
-    participant DB as PostgreSQL
-    participant S3 as Amazon S3
+1. EventBridge Scheduler invokes the report-generation Lambda on its configured schedule.
+2. The Lambda retrieves the required file data from PostgreSQL and generates a CSV report.
+3. The report is stored in the reporting S3 bucket.
+4. The report notification is published to SNS and delivered to the email queue.
+5. An email-processing Lambda handles the queued message and integrates with Amazon SES to send the report notification to the user.
 
-    Client->>API: Request upload URL + Idempotency-Key
-    API->>DB: Check idempotency key
-    DB-->>API: No existing upload
-    API->>API: Generate logical file ID
-    API->>S3: Generate presigned PUT URL
-    S3-->>API: Return presigned URL
-    API->>DB: Store file metadata (UPLOADING)
-    API-->>Client: Return file ID and upload URL
-    Client->>S3: PUT file using presigned URL
-    S3-->>Client: Upload response
-```
+> **Configuration note:** The supplied EventBridge Scheduler screenshot shows the schedule named `Hari-report-scheduler` as **Disabled** at the time the screenshot was captured. Enable it in AWS when scheduled report delivery is intended to run.
 
-**Note:** The current upload endpoint creates the upload intent and metadata record before the client uploads the object. A successful S3 PUT is not, by itself, proof that the database status has been updated to `ACTIVE`; completion and metadata synchronization require the corresponding processing workflow.
+### Figure 2. Audit log records in PostgreSQL
 
-### Planned event-driven processing
+The audit log table contains events such as file uploads and report-generation started, completed, and failed actions.
 
-The following is a planned architectural extension, not a claim that the complete pipeline is already implemented in this repository.
+![Figure 2. PostgreSQL audit log records](docs/images/fig-02-audit-logs.png)
 
-```mermaid
-flowchart TD
-    S3[Amazon S3 Object Event]
-    EB[Amazon EventBridge]
-    Q[Amazon SQS Metadata Queue]
-    Lambda[AWS Lambda Metadata Processor]
-    DB[(PostgreSQL)]
-    Scheduler[EventBridge Scheduler]
-    Report[AWS Lambda Report Generator]
-    SNS[Amazon SNS]
-    SES[Amazon SES]
+## AWS implementation evidence
 
-    S3 --> EB
-    EB --> Q
-    Q --> Lambda
-    Lambda --> DB
-    Scheduler --> Report
-    Report --> DB
-    Report --> SNS
-    SNS -. Future email delivery integration .-> SES
-```
+The following screenshots document the AWS resources and observed execution evidence for the workflow.
+
+### Figure 3. Lambda function and SQS trigger
+
+The Lambda function overview shows an SQS event source configured to invoke the function.
+
+![Figure 3. Lambda function overview](docs/images/fig-03-lambda-trigger.png)
+
+### Figure 4. Lambda metadata-processing implementation
+
+The code excerpt shows the database connection and file-upload event processing logic, including the publication of audit events.
+
+![Figure 4. Lambda function code](docs/images/fig-04-lambda-code.png)
+
+### Figure 5. CloudWatch execution logs
+
+The logs show S3 object details being processed, including object key, version ID, ETag, file size, content type, database update, and audit-event publication.
+
+![Figure 5. CloudWatch Lambda logs](docs/images/fig-05-cloudwatch-logs.png)
+
+### Figure 6. Lambda execution role permissions
+
+The execution role includes permissions for the services used by the function, including S3 access, Lambda execution, SQS event-source access, and SNS publishing.
+
+![Figure 6. Lambda IAM role permissions](docs/images/fig-06-lambda-iam-role.png)
+
+### Figure 7. Amazon Cognito user pool
+
+The Cognito user pool screenshot shows registered users and their confirmation and enabled status.
+
+![Figure 7. Cognito user pool users](docs/images/fig-07-cognito-users.png)
+
+### Figure 8. Amazon SQS file queue
+
+The SQS queue configuration shows the file-processing queue, encryption setting, and dead-letter queue configuration.
+
+![Figure 8. SQS file queue](docs/images/fig-08-sqs-queue.png)
+
+### Figure 9. Amazon EventBridge S3 object-created rule
+
+The EventBridge rule filters S3 Object Created events for the configured upload bucket and routes matching events to its target.
+
+![Figure 9. EventBridge S3 object-created rule](docs/images/fig-09-eventbridge-rule.png)
+
+### Figure 10. EventBridge Scheduler configuration
+
+The scheduler screenshot shows the report schedule, cron configuration, execution time zone, and its disabled state at capture time.
+
+![Figure 10. EventBridge Scheduler](docs/images/fig-10-eventbridge-scheduler.png)
+
+### Figure 11. S3 uploaded file objects
+
+The S3 console view shows uploaded objects stored beneath the user-specific prefix and the `images/` category.
+
+![Figure 11. S3 uploaded objects](docs/images/fig-11-s3-uploaded-objects.png)
+
+### Figure 12. Generated CSV report in S3
+
+The reporting bucket view shows a generated `storage-report.csv` object under the dated report prefix.
+
+![Figure 12. Generated CSV report](docs/images/fig-12-storage-report.png)
 
 ## File storage design
 
-Objects are stored using a user-specific key structure:
-
-```text
-users/
-└── {user_id}/
-    ├── images/
-    ├── documents/
-    ├── videos/
-    ├── audios/
-    ├── text/
-    └── others/
-```
-
-The generated object key follows this pattern:
+Objects use a user-scoped key structure:
 
 ```text
 users/{user_id}/{category}/{file_id}
 ```
 
-The file category is derived from the supplied content type. The original filename is retained as metadata in PostgreSQL; the generated object key uses the logical file ID.
+Supported categories include `images`, `documents`, `videos`, `audios`, `text`, and `others`. The original filename is retained as metadata; the generated object key uses the logical file ID.
 
 ## Upload idempotency
 
-The upload URL endpoint requires an `Idempotency-Key` request header.
+The upload URL endpoint requires an `Idempotency-Key` header. The service checks whether the key has already been used, creates a logical file record for a new request, and supports eligible retries without creating duplicate logical file records. Reusing a key with different request details is rejected.
 
-The service:
-1. Checks whether the key has already been used.
-2. Creates a new logical file record when the key is new.
-3. Reuses the existing file ID and issues a fresh presigned URL for an eligible retry.
-4. Rejects reuse of the key with different filename or content-type details.
-5. Uses a database uniqueness constraint to help handle concurrent requests.
+## File lifecycle and versioning
 
-This protects upload initiation from creating duplicate logical file records when a client retries after a timeout or network interruption.
-
-## File lifecycle
-
-The file model defines these statuses:
+The file model defines the following states:
 
 | Status | Meaning |
 |---|---|
-| `UPLOADING` | An upload intent has been created. |
-| `PROCESSING` | The file is awaiting or undergoing processing. |
-| `ACTIVE` | The file is available for use. |
-| `FAILED` | Upload or processing has failed. |
-| `EXPIRED` | The upload intent has expired. |
+| `UPLOADING` | Upload intent created |
+| `PROCESSING` | File is being processed |
+| `ACTIVE` | File is available |
+| `FAILED` | Upload or processing failed |
+| `EXPIRED` | Upload intent expired |
 
-The model provides the lifecycle states; automated transitions depend on the processing and event-consumer workflows.
-
-## File versioning
-
-The data model separates the logical file from its individual S3 versions:
-
-- `files` stores the logical file, owner, bucket, object key, content type, status, ETag, and upload metadata.
-- `file_versions` stores S3 version identifiers and per-version metadata, including size, content type, and ETag.
-
-A uniqueness constraint on `bucket_name`, `object_key`, and `s3_version_id` prevents duplicate records for the same S3 object version.
-
-The API currently exposes an endpoint to generate an upload URL for an existing file version. Full version discovery, persistence, and retrieval workflows should be treated as future work unless separately implemented.
+The `files` table stores logical file metadata. The `file_versions` table stores S3 version identifiers and version-specific metadata such as size, content type, and ETag. The database enforces uniqueness for a bucket, object key, and S3 version ID combination.
 
 ## Authentication
 
-Amazon Cognito manages user authentication. The backend supports the Cognito `USER_PASSWORD_AUTH` flow and the `NEW_PASSWORD_REQUIRED` challenge.
+Amazon Cognito manages user authentication. The backend supports the `USER_PASSWORD_AUTH` flow and the `NEW_PASSWORD_REQUIRED` challenge. For protected requests, the backend verifies JWT signatures using Cognito JWKS and validates the issuer, expiration, token use, and app client ID. The Cognito subject is mapped to the local application user.
 
-For protected requests, the backend:
-- Retrieves the signing key from the Cognito JWKS endpoint.
-- Verifies the JWT signature using RS256.
-- Validates token expiration and issuer.
-- Checks that the token is an access token.
-- Checks the Cognito app client ID.
-- Resolves the Cognito subject to an application user record in PostgreSQL.
-
-Send the Cognito access token as a bearer token:
+Pass the Cognito access token as a bearer token:
 
 ```http
 Authorization: Bearer <access-token>
 ```
 
-## Audit events
+## Audit events and reporting
 
-The audit module defines structured events for file and report-related actions. The publisher sends event payloads to a configured Amazon SNS topic.
+The metadata-processing Lambda publishes structured audit events to SNS after processing file events. The event records shown in Figure 2 include actions such as `FILE_UPLOADED`, `REPORT_GENERATION_STARTED`, `REPORT_GENERATED`, and `REPORT_GENERATION_FAILED`.
 
-An event can include:
-- Event ID and actor ID
-- Action and resource type
-- Resource ID
-- Status and source
-- Timestamp
-- Additional structured details
+The report workflow queries file metadata, generates a CSV report, stores it in S3, and routes a notification through SNS and SQS for email processing with SES. The screenshots provide operational evidence of the resources and execution logs; exact delivery behavior depends on the active AWS configuration and enabled schedule.
 
-The repository also defines a PostgreSQL `audit_logs` model for persisted audit records. Publishing to SNS and persisting processed events are separate responsibilities.
+## API endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Application health check |
+| POST | `/auth/login` | Authenticate with Cognito |
+| POST | `/auth/complete-password-change` | Complete a Cognito password challenge |
+| POST | `/api/v1/files/upload-url` | Create an upload intent and generate a presigned URL |
+| POST | `/api/v1/files/{file_id}/versions/upload-url` | Generate a presigned URL for a new file version |
+
+FastAPI interactive documentation is available at `/docs`.
 
 ## Project structure
 
 ```text
 Cloud-File-Storage/
 ├── app/
-│   ├── main.py
 │   ├── core/
-│   │   ├── config.py
-│   │   ├── exceptions.py
-│   │   ├── exception_handlers.py
-│   │   └── decorators/
 │   ├── infrastructure/
 │   │   ├── aws/
-│   │   │   ├── clients/
-│   │   │   └── cognito.py
 │   │   └── database/
 │   └── modules/
 │       ├── auth/
@@ -227,36 +202,22 @@ Cloud-File-Storage/
 ├── migrations/
 │   └── versions/
 ├── scripts/
+├── docs/
+│   └── images/
 ├── alembic.ini
 ├── requirements.txt
 └── README.md
 ```
 
-## API endpoints
-
-The following endpoints are currently registered in the application:
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/health` | Application health check |
-| POST | `/auth/login` | Authenticate with Cognito |
-| POST | `/auth/complete-password-change` | Complete a Cognito password challenge |
-| POST | `/api/v1/files/upload-url` | Create an upload intent and generate a presigned URL |
-| POST | `/api/v1/files/{file_id}/versions/upload-url` | Generate a presigned URL for uploading a new version |
-
-Interactive API documentation is available at `/docs` when the application is running.
-
 ## Getting started
 
 ### Prerequisites
 
-- Python 3.12 or a compatible Python version
+- Python 3.12 or a compatible version supported by the dependencies
 - PostgreSQL
-- An AWS account with an S3 bucket
-- An Amazon Cognito User Pool and App Client
-- An Amazon SNS topic for audit events
-- AWS credentials configured for Boto3
-- Appropriate IAM permissions for the configured AWS resources
+- AWS account and permissions for the configured services
+- Amazon S3 bucket(s), Cognito User Pool and App Client, SNS topic, and SQS queues
+- AWS credentials configured through the Boto3 credential provider chain
 
 ### 1. Clone the repository
 
@@ -265,13 +226,14 @@ git clone https://github.com/Hariprasaath-meyc/Cloud-File-Storage.git
 cd Cloud-File-Storage
 ```
 
-### 2. Create and activate a virtual environment
+### 2. Create a virtual environment and install dependencies
 
 Windows PowerShell:
 
 ```powershell
 python -m venv venv
 .\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 ```
 
 Linux/macOS:
@@ -279,21 +241,15 @@ Linux/macOS:
 ```bash
 python -m venv venv
 source venv/bin/activate
-```
-
-### 3. Install dependencies
-
-```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure environment variables
+### 3. Configure environment variables
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root and provide the values expected by the application configuration:
 
 ```env
 APP_NAME=Cloud File Storage
-
 DATABASE_URL=postgresql+asyncpg://username:password@localhost:5432/cloud_storage
 
 AWS_REGION=ap-south-1
@@ -305,31 +261,28 @@ COGNITO_CLIENT_ID=your-app-client-id
 COGNITO_CLIENT_SECRET=your-app-client-secret
 ```
 
-Use your own values. The Cognito client secret is optional if your App Client does not use one. Do not commit the `.env` file or AWS credentials to version control.
+Use your own resource values. The Cognito client secret is only required when the configured app client uses one. Never commit `.env` files, AWS credentials, presigned URLs, or other secrets.
 
-### 5. Apply database migrations
+### 4. Apply database migrations
 
-Ensure PostgreSQL is running and the configured database exists, then run:
+Ensure PostgreSQL is running and the database exists, then execute:
 
 ```bash
 alembic upgrade head
 ```
 
-### 6. Start the API
+### 5. Run the API
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-The API will be available at:
+The local API is available at `http://127.0.0.1:8000`.
 
-- Base URL: `http://127.0.0.1:8000`
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - Health check: `http://127.0.0.1:8000/health`
 
-## Example: request an upload URL
-
-Request:
+## Example upload request
 
 ```http
 POST /api/v1/files/upload-url
@@ -338,7 +291,7 @@ Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000
 Content-Type: application/json
 ```
 
-Body:
+Request body:
 
 ```json
 {
@@ -347,53 +300,30 @@ Body:
 }
 ```
 
-Example response (values are illustrative):
+The response contains a file identifier and a temporary presigned S3 URL. Upload the file bytes directly to that URL using HTTP `PUT` and the matching `Content-Type`. Treat the presigned URL as a temporary credential.
 
-```json
-{
-  "file_id": "generated-file-uuid",
-  "filename": "document.pdf",
-  "status": "UPLOADING",
-  "upload_url": "https://presigned-s3-url",
-  "object_key": "users/user-id/documents/file-id",
-  "expires_in": 500
-}
-```
-
-Upload the file directly to S3 using an HTTP `PUT` request to the returned URL. Use the same `Content-Type` value supplied when requesting the URL. Treat the URL as a temporary credential and do not expose it publicly.
-
-## Database entities
+## Database tables
 
 | Table | Responsibility |
 |---|---|
-| `users` | Application users linked to Cognito identities |
+| `users` | Application users mapped to Cognito identities |
 | `files` | Logical file records and upload metadata |
 | `file_versions` | S3 object-version metadata |
-| `audit_logs` | Structured audit-log records |
+| `audit_logs` | Audit event records |
 
-## Security notes
+## Security considerations
 
-- Keep the S3 bucket private and restrict access through IAM policies.
-- Grant the application only the AWS permissions it needs.
+- Keep S3 buckets private and scope IAM permissions to the required resources and actions.
+- Validate file ownership before allowing file operations.
 - Use HTTPS in deployed environments.
-- Treat presigned URLs as temporary credentials; avoid logging or sharing them.
-- Validate ownership before allowing file operations.
-- Keep secrets out of source control.
-- Configure CORS on S3 only for the trusted client origins that need browser-based uploads.
+- Restrict S3 CORS to trusted browser-client origins.
+- Do not log or expose presigned URLs, tokens, or credentials.
+- Configure queue visibility timeouts, retry policies, and dead-letter queues for asynchronous processing.
+- Make Lambda processing idempotent because event delivery can be repeated.
 
 ## Roadmap
 
-Potential next steps for the project include:
-
-- S3 event notifications routed through Amazon EventBridge.
-- SQS buffering and Lambda-based metadata processing.
-- Automated file metadata synchronization and lifecycle transitions.
-- File-version metadata capture and retrieval.
-- Scheduled storage reports using EventBridge Scheduler.
-- CSV report generation and delivery integrations using SNS and SES.
-- Expanded automated tests and deployment automation.
-
-These items describe planned extensions; they should not be interpreted as completed functionality unless implemented and configured.
+Potential enhancements include expanded automated tests, infrastructure-as-code for AWS resources, monitoring and alerting dashboards, and additional file retrieval and lifecycle-management APIs.
 
 ## License
 
