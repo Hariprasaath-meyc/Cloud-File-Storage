@@ -38,7 +38,7 @@ A cloud-based file storage backend built with **FastAPI, PostgreSQL, and AWS ser
 
 The architecture connects the upload path with asynchronous metadata processing, audit handling, and scheduled report delivery.
 
-![Figure 1. Cloud File Storage architecture](docs/images/fig-01-architecture.png)
+![Figure 1. Cloud File Storage architecture](docs/images/fig-01-architecture.jpg)
 
 **Upload and metadata-processing flow**
 
@@ -63,7 +63,7 @@ The architecture connects the upload path with asynchronous metadata processing,
 
 The audit log table contains events such as file uploads and report-generation started, completed, and failed actions.
 
-![Figure 2. PostgreSQL audit log records](docs/images/fig-02-audit-logs.png)
+![Figure 2. PostgreSQL audit log records](docs/images/fig-02-audit-logs.jpg)
 
 ## AWS implementation evidence
 
@@ -73,61 +73,61 @@ The following screenshots document the AWS resources and observed execution evid
 
 The Lambda function overview shows an SQS event source configured to invoke the function.
 
-![Figure 3. Lambda function overview](docs/images/fig-03-lambda-trigger.png)
+![Figure 3. Lambda function overview](docs/images/fig-03-lambda-trigger.jpg)
 
 ### Figure 4. Lambda metadata-processing implementation
 
 The code excerpt shows the database connection and file-upload event processing logic, including the publication of audit events.
 
-![Figure 4. Lambda function code](docs/images/fig-04-lambda-code.png)
+![Figure 4. Lambda function code](docs/images/fig-04-lambda-code.jpg)
 
 ### Figure 5. CloudWatch execution logs
 
 The logs show S3 object details being processed, including object key, version ID, ETag, file size, content type, database update, and audit-event publication.
 
-![Figure 5. CloudWatch Lambda logs](docs/images/fig-05-cloudwatch-logs.png)
+![Figure 5. CloudWatch Lambda logs](docs/images/fig-05-cloudwatch-logs.jpg)
 
 ### Figure 6. Lambda execution role permissions
 
 The execution role includes permissions for the services used by the function, including S3 access, Lambda execution, SQS event-source access, and SNS publishing.
 
-![Figure 6. Lambda IAM role permissions](docs/images/fig-06-lambda-iam-role.png)
+![Figure 6. Lambda IAM role permissions](docs/images/fig-06-lambda-iam-role.jpg)
 
 ### Figure 7. Amazon Cognito user pool
 
 The Cognito user pool screenshot shows registered users and their confirmation and enabled status.
 
-![Figure 7. Cognito user pool users](docs/images/fig-07-cognito-users.png)
+![Figure 7. Cognito user pool users](docs/images/fig-07-cognito-users.jpg)
 
 ### Figure 8. Amazon SQS file queue
 
 The SQS queue configuration shows the file-processing queue, encryption setting, and dead-letter queue configuration.
 
-![Figure 8. SQS file queue](docs/images/fig-08-sqs-queue.png)
+![Figure 8. SQS file queue](docs/images/fig-08-sqs-queue.jpg)
 
 ### Figure 9. Amazon EventBridge S3 object-created rule
 
 The EventBridge rule filters S3 Object Created events for the configured upload bucket and routes matching events to its target.
 
-![Figure 9. EventBridge S3 object-created rule](docs/images/fig-09-eventbridge-rule.png)
+![Figure 9. EventBridge S3 object-created rule](docs/images/fig-09-eventbridge-rule.jpg)
 
 ### Figure 10. EventBridge Scheduler configuration
 
 The scheduler screenshot shows the report schedule, cron configuration, execution time zone, and its disabled state at capture time.
 
-![Figure 10. EventBridge Scheduler](docs/images/fig-10-eventbridge-scheduler.png)
+![Figure 10. EventBridge Scheduler](docs/images/fig-10-eventbridge-scheduler.jpg)
 
 ### Figure 11. S3 uploaded file objects
 
 The S3 console view shows uploaded objects stored beneath the user-specific prefix and the `images/` category.
 
-![Figure 11. S3 uploaded objects](docs/images/fig-11-s3-uploaded-objects.png)
+![Figure 11. S3 uploaded objects](docs/images/fig-11-s3-uploaded-objects.jpg)
 
 ### Figure 12. Generated CSV report in S3
 
 The reporting bucket view shows a generated `storage-report.csv` object under the dated report prefix.
 
-![Figure 12. Generated CSV report](docs/images/fig-12-storage-report.png)
+![Figure 12. Generated CSV report](docs/images/fig-12-storage-report.jpg)
 
 ## File storage design
 
